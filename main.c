@@ -466,19 +466,6 @@ int main(void) {
             panning = 0;
         }
 
-        /* ---- Keyboard shortcuts ---- */
-        {
-            uint32_t k;
-            while ((k = bg_next_key()) != BG_KEY_NONE) {
-                if (k == 'z' || k == 'Z') undo_pop();
-                if (k == '+' || k == '=') zoom_at(zoom * 1.25f, (VIEW_X+WIN_W)/2, WIN_H/2);
-                if (k == '-')             zoom_at(zoom / 1.25f, (VIEW_X+WIN_W)/2, WIN_H/2);
-                if (k == 'b' || k == 'B') tool = TOOL_BRUSH;
-                if (k == 'e' || k == 'E') tool = TOOL_ERASER;
-                if (k == 'i' || k == 'I') tool = TOOL_EYEDROP;
-            }
-        }
-
         /* ---- Panel background ---- */
         bg_fill_rect(0, 0, PANEL_W, WIN_H, 22, 22, 34);
         bg_draw_line(PANEL_W-1, 0, PANEL_W-1, WIN_H, 55, 55, 80);
@@ -631,6 +618,21 @@ int main(void) {
         /* Status bar */
         bg_draw_line(4, WIN_H-20, PANEL_W-4, WIN_H-20, 50,50,70);
         bg_draw_text(6, WIN_H-14, status_msg, 130,200,130);
+
+        /* ---- Keyboard shortcuts (after textboxes so focused boxes keep keys) ---- */
+        if (!tb_open.focused && !tb_save.focused &&
+            !tb_new_w.focused && !tb_new_h.focused &&
+            !tb_r.focused && !tb_g.focused && !tb_b.focused) {
+            uint32_t k;
+            while ((k = bg_next_key()) != BG_KEY_NONE) {
+                if (k == 'z' || k == 'Z') undo_pop();
+                if (k == '+' || k == '=') zoom_at(zoom * 1.25f, (VIEW_X+WIN_W)/2, WIN_H/2);
+                if (k == '-')             zoom_at(zoom / 1.25f, (VIEW_X+WIN_W)/2, WIN_H/2);
+                if (k == 'b' || k == 'B') tool = TOOL_BRUSH;
+                if (k == 'e' || k == 'E') tool = TOOL_ERASER;
+                if (k == 'i' || k == 'I') tool = TOOL_EYEDROP;
+            }
+        }
 
         /* ================================================================
          * View area

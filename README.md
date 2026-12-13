@@ -2,7 +2,7 @@
 
 A single-file, header-only 2D graphics library written in pure C. Create windows, draw pixels, handle mouse and keyboard input, and build immediate-mode UI widgets — with no external dependencies beyond the platform's own system libraries.
 
-Supports **Linux** (via X11) and **macOS** (via the Objective-C runtime and CoreGraphics). No `.m` files, no `[]` syntax — the macOS backend is written entirely in C using `objc_msgSend`.
+Supports **Linux** (via X11), **macOS** (via the Objective-C runtime and CoreGraphics), and **Android / Termux** or ANSI terminals (via `__ANDROID__` or `-DBITGFX_TERMINAL`). No `.m` files, no `[]` syntax — the macOS backend is written entirely in C using `objc_msgSend`, and the terminal backend uses pure POSIX termios, ANSI/Unicode sub-pixel renderers, and native terminal graphics protocols with zero external runtime dependencies.
 
 ---
 
@@ -12,10 +12,13 @@ Supports **Linux** (via X11) and **macOS** (via the Objective-C runtime and Core
 - Immediate-mode pixel buffer — every frame you draw directly into a `uint32_t` array
 - Bresenham line drawing, filled and outlined rectangles
 - Hardcoded 8×8 bitmap font covering all printable ASCII (32–126)
-- Mouse position, button state, and click-edge detection
-- Key event queue with special key constants (`BG_KEY_ENTER`, `BG_KEY_BACKSPACE`, etc.)
-- `bg_draw_button` — hover, press, and release states out of the box
-- `bg_draw_textbox` — click-to-focus text input with blinking cursor and scroll
+- Eight terminal renderer modes (`3x4`, `quadrant`, `block`, `octant`, `gfx` (`kitty` / `iterm2` / `sixel`), `halfblock`, `braille`, `ascii`) with runtime switching (`bg_set_mode` / `bg_get_mode`)
+- Auto-sizing (`bg_init(0, 0, ...)`) via `TIOCGWINSZ` / `CSI 14 t` and live `SIGWINCH` pinch-to-zoom resize
+- Dirty-cell diffing (`uint64_t` signatures), SGR RGB run-length caching, and DEC synchronized output (`?2026h`/`?2026l`)
+- Pixel-accurate mouse & touch input via SGR-Pixels Mode `1016` (`DECRQM`), with SGR Mode `1006` fallback
+- Key event queue with special key constants (`BG_KEY_ENTER`, `BG_KEY_BACKSPACE`, arrow keys, `BG_KEY_HOME`, `BG_KEY_END`, etc.)
+- `bg_draw_button` — rising-edge click detection with hover and pressed states
+- `bg_draw_textbox` — multi-box focus arbitration, blinking cursor, and horizontal text scroll
 
 ---
 
@@ -75,6 +78,52 @@ gcc -o myapp main.c -lX11
 clang -o myapp main.c -framework Cocoa -framework CoreGraphics -lobjc
 ```
 
+### Android / Termux & ANSI Terminals
+
+To use the highest-density `3x4` Private Use Area renderer on Termux, generate and install the custom monospace font (`U+E000`–`U+EFFF`):
+
+```bash
+clang tools/gen_font_3x4.c -O2 -o gen_font_3x4
+./gen_font_3x4 ~/.termux/font.ttf
+termux-reload-settings
+```
+
+Compile and run the interactive demo (passing `0, 0` to `bg_init` auto-sizes the framebuffer via `TIOCGWINSZ` and adapts live to `SIGWINCH` resizes):
+
+```bash
+clang examples/termux_demo.c -O2 -o termux_demo
+./termux_demo
+```
+
+On Linux or macOS, force the terminal backend with `-DBITGFX_TERMINAL`:
+
+```bash
+clang -DBITGFX_TERMINAL examples/termux_demo.c -O2 -o termux_demo
+```
+
+In `termux_demo`, press **`M`** (or click the **Mode** button) to cycle through all supported render modes on the fly, or press **`Q`** / **`Esc`** to quit.
+
+#### Terminal Renderer Modes (`BITGFX_MODE`)
+
+By default, the terminal backend auto-selects `3x4` on Termux when `~/.termux/font.ttf` exists locally, and falls back to `quadrant` (`2 × 2` Unicode block elements) over SSH or when the custom font is absent. You can select a mode via `BITGFX_MODE` or switch at runtime with `bg_set_mode()`:
+
+| `BITGFX_MODE` (aliases) | Sub-pixels / cell | Output encoding | Notes |
+|---|---|---|---|
+| `3x4` (`pua`) | `3 × 4` | Custom PUA glyphs `U+E000`–`U+EFFF` | Highest character-cell density on Termux; requires `~/.termux/font.ttf` |
+| `quadrant` (`quad`, `2x2`) | `2 × 2` | Block Elements `▀▄▌▐▖▗▘▝▚▞▛▜▙▟` (`U+2580`–`U+259F`) | Default fallback; gapless 2×2 blocks |
+| `block` (`blocks`, `4x8`) | `4 × 8` (`8 × 24` match) | `U+2580`–`U+259F` (no shades), `U+25E2`–`U+25E5`, `U+25F8`–`U+25FA`, `U+25FF`, `U+1FB00`–`U+1FB8B`, `U+1FB9A`–`U+1FB9B`, `U+1FBA0`–`U+1FBAE`, `U+1CD00`–`U+1CDE5`, `U+1CE51`–`U+1CEAF` | Matches 519 Unicode block, eighth, quadrant, triangle, sextant, diagonal wedge, separated sextant, sixteenth, and octant shapes via `8×24` bitmasks (no shades `░▒▓` or spaces) |
+| `octant` (`octants`) | `2 × 4` | Unicode 16.0 Block Octants (`U+1CD00`–`U+1CDE5`) + 26 legacy block/quarter glyphs | Gapless 2×4 block cells using standard Unicode 16.0 octants |
+| `gfx` (`graphics`, `protocol`) | `8 × 16` *(auto-matched in Sixel)* | Kitty APC (`a=T,f=24`), iTerm2 `OSC 1337` PNG, or DEC Sixel (`DCS 0;1;0q`) | Probes terminal capabilities (`XTSMGRAPHICS`, `XTVERSION`, `DA1`, Kitty APC) and activates only when verified supported; auto-selects `Kitty > iTerm2 > Sixel` |
+| `kitty` / `iterm2` (`iterm`) / `sixel` | `8 × 16` *(auto-matched in Sixel)* | Specific terminal graphics protocol | Forces a single native graphics protocol after verifying terminal support; refuses (`bg_set_mode` returns `0`) or falls back safely if unsupported |
+| `halfblock` (`half`, `1x2`) | `1 × 2` | `▀` (`U+2580`) | Exact 24-bit per-pixel RGB color (no 2-color per-cell quantization) |
+| `braille` (`2x4`) | `2 × 4` | Unicode Braille (`U+2800`–`U+28FF`) | 2×4 dots; keeps text drawn via `bg_draw_text` strictly as foreground Braille dots rather than solid blocks |
+| `ascii` | `2 × 4` | Printable 7-bit ASCII (`0x20`–`0x7E`) | Pure 1-byte ASCII shape matching; requires no Unicode font support |
+
+#### Terminal Environment Variables
+
+- **`BITGFX_MODE`**: Initial terminal render mode (see table above). When set to `gfx`, `kitty`, `iterm2`, or `sixel` on an unsupported terminal, `bg_init()` safely falls back to `3x4` (if `~/.termux/font.ttf` exists on Android) or `quadrant`.
+- **`BITGFX_GFX_DEBUG=1`**: Logs raw escaped terminal probe responses, capability bits (`caps=0x...`), and SGR-Pixels `1016` verification status to `stderr` for troubleshooting terminal/multiplexer quirks.
+
 ---
 
 ## API Reference
@@ -82,11 +131,19 @@ clang -o myapp main.c -framework Cocoa -framework CoreGraphics -lobjc
 ### Lifecycle
 
 ```c
-int  bg_init(int width, int height, const char *title);
-void bg_terminate(void);
+int         bg_init(int width, int height, const char *title);
+void        bg_terminate(void);
+int         bg_get_width(void);
+int         bg_get_height(void);
+int         bg_set_mode(const char *mode);
+const char *bg_get_mode(void);
 ```
 
-`bg_init` opens the window and allocates the pixel buffer. Returns `1` on success, `0` on failure. Call `bg_terminate` to release all resources.
+`bg_init` opens the window (or enters the alternate screen buffer on Termux/`-DBITGFX_TERMINAL`) and allocates the pixel buffer. Passing `0, 0` on Termux/`-DBITGFX_TERMINAL` auto-sizes the framebuffer to `(cols * cell_w) × ((ws_row - 1) * cell_h)` (keeping one bottom row free to prevent terminal scrolling) and dynamically resizes on `SIGWINCH` or `bg_set_mode()`. Returns `1` on success, `0` on failure.
+
+`bg_get_width` and `bg_get_height` return the current framebuffer dimensions in pixels.
+
+`bg_set_mode` switches the active terminal renderer at runtime (accepting any mode or alias from `BITGFX_MODE`) and resizes/invalidates buffers cleanly; returns `1` on success, or `0` if the mode name is unknown or a requested graphics protocol (`gfx`, `kitty`, `iterm2`, `sixel`) is not supported by the terminal. `bg_get_mode` returns the active mode name (including `"kitty"`, `"iterm2"`, or `"sixel"` when in graphics mode, `"x11"` on Linux, and `"cocoa"` on macOS). Call `bg_terminate` to release all resources and restore terminal state.
 
 ---
 
@@ -150,6 +207,8 @@ int  bg_is_mouse_down(int button);
 
 `bg_get_mouse_pos` writes the current cursor position into the provided pointers (either may be `NULL`). `bg_is_mouse_down` returns `1` while the button is held. Button indices: `0` = left, `1` = right, `2` = middle.
 
+In terminal mode, `bitgfx.h` probes **SGR-Pixels Mouse Mode (`1016`)** via `DECRQM` (`\x1b[?1016$p`). When supported, clicks and drags map with pixel precision across both Sixel/graphics frames and sub-cell character modes; otherwise it falls back cleanly to SGR cell coordinates (`1006`), projecting Sixel clicks through the terminal's reported pixel dimensions (`TIOCGWINSZ` / `CSI 14 t`).
+
 ---
 
 ### Keyboard Input
@@ -190,7 +249,7 @@ int      bg_is_key_down(int keycode);
 int bg_draw_button(int x, int y, int w, int h, const char *label);
 ```
 
-Draws a button with a centred label. Returns `1` while the left mouse button is held down inside the button area (i.e. it is being clicked). Handles hover highlight automatically.
+Draws a button with a centred label. Returns `1` on the frame the left mouse button transitions from up to down inside the button area (rising-edge click), while showing pressed styling while held. Handles hover highlight automatically.
 
 ```c
 if (bg_draw_button(100, 200, 120, 30, "Click Me")) {
@@ -296,7 +355,9 @@ int main(void) {
 
 **macOS backend.** The macOS implementation uses no Objective-C source files and no `[]` message syntax. All Cocoa calls go through `objc_msgSend` cast to the appropriate function pointer type. A custom `NSView` subclass (`BITGFXView`) is registered at runtime via `objc_allocateClassPair`, and its `drawRect:` method calls `CGImageCreate` + `CGContextDrawImage` to blit the pixel buffer.
 
-**Immediate-mode UI.** Widgets like `bg_draw_button` and `bg_draw_textbox` carry no hidden global state between calls beyond what you pass in. `bg_draw_button` does a live hit-test each frame. `bg_draw_textbox` requires a `BgTextbox` struct per instance, which you own — zero-initialise it once and pass a pointer every frame.
+**Immediate-mode UI.** Widgets like `bg_draw_button` and `bg_draw_textbox` carry minimal internal coordination. `bg_draw_button` does a live hit-test each frame. Each `BgTextbox` instance is owned and zero-initialised by the caller, while `bitgfx.h` tracks the currently focused `BgTextbox *` so multiple textboxes on screen do not steal or drain each other's key events.
+
+**Terminal rendering & graphics protocols.** Character-grid terminal modes pack each cell into a canonical 64-bit signature (`bg__prev_cells`) to skip unchanged cells, emit cursor jumps only across non-contiguous gaps, run-length cache 24-bit SGR colors, and bracket updates with DEC Mode 2026 (`\x1b[?2026h` / `\x1b[?2026l`). Graphics protocol mode verifies support before enabling, writes chunked `f=24` RGB APC payloads for Kitty, zero-dependency zlib-stored uncompressed PNGs for iTerm2 `OSC 1337`, and exact `<=256`-color or `6×6×6` Bayer-dithered RLE streams with `DECSDM` (`\x1b[?80h`) and viewport fitting for Sixel.
 
 **Click-edge detection.** `bg__mouse_click` is set to `1` inside the `ButtonPress` event handler and cleared to `0` at the start of the next `bg_poll_events` call. This means any number of textboxes or widgets drawn in the same frame all see the same authoritative click event, avoiding the common bug where only the first widget drawn per frame responds to a click.
 
